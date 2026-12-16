@@ -1,0 +1,366 @@
+//! The pixel-art beaver and the woodpile of running sessions.
+//!
+//! The picture is a grid of pixels. Each terminal cell shows two pixels stacked:
+//! the top one as the foreground of '▀', the bottom one as its background.
+
+pub const PIXEL_WIDTH: usize = 50;
+pub const PIXEL_HEIGHT: usize = 26;
+pub const CELL_ROWS: usize = PIXEL_HEIGHT / 2;
+
+/// How many session logs fit in the pile; the rest are only counted in the legend.
+pub const MAX_PILE_LOGS: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reaction {
+    None,
+    Love,
+    Talk,
+}
+
+pub struct PileLog {
+    pub is_busy: bool,
+}
+
+pub struct FrameInput<'a> {
+    pub tick: u64,
+    pub reaction: Reaction,
+    pub reaction_age: u64,
+    pub is_sleeping: bool,
+    pub is_working: bool,
+    pub logs: &'a [PileLog],
+}
+
+/// One palette key per pixel, or `None` for an empty pixel.
+pub type Canvas = Vec<Vec<Option<char>>>;
+
+/// The chewing animation loops over this many steps: the log shrinks, then a new one comes.
+const WORK_FRAMES: u64 = 16;
+
+/// Left half of the beaver (10 pixels). The right half is its mirror.
+/// X marks the eye, m the teeth; both are filled per frame.
+const HALF_SPRITE: [&str; 19] = [
+    "...DD.....",
+    "..DBBD....",
+    "..DBBBDDDD",
+    ".DBBBBBBBB",
+    ".DBBXXBBBB",
+    ".DBBXXBBBB",
+    ".DBBBBBBLL",
+    ".DBBBBBLLN",
+    ".DBBBBBLLL",
+    "..DBBBBBLm",
+    "..DBBBBBBm",
+    "...DDBBBBB",
+    "..DBBBBBBB",
+    ".DBBBLLLLL",
+    ".DBBLLLLLL",
+    ".DBBLLLLLL",
+    ".DBBBLLLLL",
+    "..DBBBBBBB",
+    "...DDD....",
+];
+
+const TAIL: [&str; 5] = [
+    "..TTTTT..",
+    ".TtTtTtT.",
+    "TTtTtTtTT",
+    ".TtTtTtT.",
+    "..TTTTT..",
+];
+
+/// A log seen from the side, cut end on the right. e = end, r = ring.
+const LOG: [&str; 3] = ["KKKKKKKKKKee.", "YYYYYYYYYerre", "KKKKKKKKKKee."];
+
+const HEART: [&str; 4] = ["PP.PP", "PPPPP", ".PPP.", "..P.."];
+
+const LETTER_Z: [&str; 4] = ["ZZZZ", "..Z.", ".Z..", "ZZZZ"];
+
+/// The color of a palette key, as (red, green, blue).
+pub fn color_of(key: char) -> Option<(u8, u8, u8)> {
+    let rgb = match key {
+        'D' => 0x4a2c14, // outline
+        'B' => 0x8b5a2b, // fur
+        'L' => 0xc8955c, // muzzle and belly
+        'N' => 0x1e120a, // nose
+        'E' => 0x111111, // eye
+        'W' => 0xffffff, // teeth, eye shine
+        'M' => 0x2b1408, // open mouth
+        'T' => 0x3b2414, // tail
+        't' => 0x5e3d22, // tail pattern
+        'P' => 0xe0245e, // heart
+        'Z' => 0x9fc5e8, // sleep letters
+        'Y' => 0xc08040, // log wood
+        'y' => 0x7a4a20, // log ring
+        'C' => 0xe0b87a, // wood chips
+        'K' => 0x6b4423, // bark
+        'o' => 0xe8c890, // cut end of a log
+        'R' => 0x9a6a3a, // ring in the cut end
+        'G' => 0xffa21f, // glowing ring, busy session
+        'g' => 0xffd27f, // glowing ring, bright step
+        _ => return None,
+    };
+    let red = ((rgb >> 16) & 0xff) as u8;
+    let green = ((rgb >> 8) & 0xff) as u8;
+    let blue = (rgb & 0xff) as u8;
+    Some((red, green, blue))
+}
+
+fn new_canvas() -> Canvas {
+    vec![vec![None; PIXEL_WIDTH]; PIXEL_HEIGHT]
+}
+
+fn set_pixel(canvas: &mut Canvas, x: i32, y: i32, key: char) {
+    if key == '.' {
+        return;
+    }
+    if x < 0 || y < 0 || x >= PIXEL_WIDTH as i32 || y >= PIXEL_HEIGHT as i32 {
+        return;
+    }
+    canvas[y as usize][x as usize] = Some(key);
+}
+
+fn set_pixel_if_empty(canvas: &mut Canvas, x: i32, y: i32, key: char) {
+    if x < 0 || y < 0 || x >= PIXEL_WIDTH as i32 || y >= PIXEL_HEIGHT as i32 {
+        return;
+    }
+    if canvas[y as usize][x as usize].is_some() {
+        return;
+    }
+    set_pixel(canvas, x, y, key);
+}
+
+fn stamp(canvas: &mut Canvas, sprite: &[&str], left: i32, top: i32) {
+    for (y, line) in sprite.iter().enumerate() {
+        for (x, key) in line.chars().enumerate() {
+            set_pixel(canvas, left + x as i32, top + y as i32, key);
+        }
+    }
+}
+
+/// Eye pixels for the left eye: [top-left, top-right, bottom-left, bottom-right].
+/// The right eye mirrors them.
+fn eye_pixels(input: &FrameInput) -> [char; 4] {
+    if input.is_sleeping {
+        return ['B', 'B', 'D', 'D'];
+    }
+    if input.is_working {
+        return ['D', 'D', 'E', 'E'];
+    }
+    if input.reaction == Reaction::Love {
+        return ['P', 'P', 'P', 'P'];
+    }
+    if input.reaction == Reaction::Talk {
+        return ['E', 'E', 'B', 'B'];
+    }
+    // A short blink about every five seconds.
+    if input.tick % 17 == 0 {
+        return ['B', 'B', 'D', 'D'];
+    }
+    // Now and then it looks around.
+    let look = (input.tick / 20) % 6;
+    if look == 4 {
+        return ['E', 'W', 'E', 'E'];
+    }
+    ['W', 'E', 'E', 'E']
+}
+
+/// Teeth pixels: [upper, lower].
+fn teeth_pixels(input: &FrameInput) -> [char; 2] {
+    if input.is_sleeping {
+        return ['W', 'L'];
+    }
+    if input.is_working {
+        if input.tick % 2 == 0 {
+            return ['W', 'W'];
+        }
+        return ['W', 'M'];
+    }
+    if input.reaction == Reaction::Talk && input.tick % 2 == 0 {
+        return ['W', 'M'];
+    }
+    ['W', 'W']
+}
+
+fn draw_beaver(canvas: &mut Canvas, input: &FrameInput, left: i32, top: i32) {
+    let eyes = eye_pixels(input);
+    let teeth = teeth_pixels(input);
+
+    // Tail first, so the body covers where they meet. It wags up and down.
+    let mut tail_top = top + 13;
+    if !input.is_sleeping && (input.tick / 2) % 2 == 1 {
+        tail_top = top + 14;
+    }
+    stamp(canvas, &TAIL, left + 18, tail_top);
+
+    for (y, half) in HALF_SPRITE.iter().enumerate() {
+        for (x, key) in half.chars().enumerate() {
+            let x = x as i32;
+            let y_pos = top + y as i32;
+            if key == 'X' {
+                let is_top = y == 4;
+                let is_left = x == 4;
+                let index = match (is_top, is_left) {
+                    (true, true) => 0,
+                    (true, false) => 1,
+                    (false, true) => 2,
+                    (false, false) => 3,
+                };
+                // The right eye mirrors the left, so swap the shine side.
+                let mirror_index = [1, 0, 3, 2][index];
+                set_pixel(canvas, left + x, y_pos, eyes[index]);
+                set_pixel(canvas, left + 19 - x, y_pos, eyes[mirror_index]);
+                continue;
+            }
+            let mut pixel = key;
+            if key == 'm' {
+                if y == 9 {
+                    pixel = teeth[0];
+                } else {
+                    pixel = teeth[1];
+                }
+            }
+            set_pixel(canvas, left + x, y_pos, pixel);
+            set_pixel(canvas, left + 19 - x, y_pos, pixel);
+        }
+    }
+}
+
+fn draw_effects(canvas: &mut Canvas, input: &FrameInput, left: i32, top: i32) {
+    if input.is_working {
+        // A log in front of the belly that the beaver chews shorter, then a new one.
+        let work_frame = input.tick % WORK_FRAMES;
+        let length = (16 - (work_frame * 16 / WORK_FRAMES) as i32).max(2);
+        let start = left + 10 - length / 2;
+        for x in 0..length {
+            set_pixel(canvas, start + x, top + 14, 'Y');
+            set_pixel(canvas, start + x, top + 15, 'Y');
+        }
+        set_pixel(canvas, start + length - 1, top + 14, 'y');
+        set_pixel(canvas, start + length - 1, top + 15, 'y');
+        // Chips fly in the empty space around the head.
+        let spots: [(i32, i32); 8] = [
+            (0, 9),
+            (21, 8),
+            (1, 12),
+            (22, 11),
+            (5, 2),
+            (14, 3),
+            (24, 6),
+            (0, 5),
+        ];
+        for i in 0..3u64 {
+            let spot = spots[((input.tick + i * 3) % spots.len() as u64) as usize];
+            let bounce = (input.tick % 2) as i32;
+            set_pixel_if_empty(canvas, left + spot.0, top - 2 + spot.1 - bounce, 'C');
+        }
+        return;
+    }
+    if input.is_sleeping {
+        let drift = ((input.tick / 3) % 4) as i32;
+        stamp(canvas, &LETTER_Z, left + 20, top + 2 - drift);
+        if drift >= 2 {
+            stamp(canvas, &LETTER_Z, left + 25, top - 4 + (drift - 2));
+        }
+        return;
+    }
+    if input.reaction == Reaction::Love {
+        let rise = input.reaction_age.min(6) as i32;
+        stamp(canvas, &HEART, left + 21, top + 6 - rise);
+        if rise >= 2 {
+            stamp(canvas, &HEART, left + 26, top + 9 - rise);
+        }
+    }
+}
+
+/// The woodpile right of the beaver: one log per running session, bottom up.
+fn draw_woodpile(canvas: &mut Canvas, input: &FrameInput) {
+    let bottom = PIXEL_HEIGHT as i32 - 1;
+    for (i, log) in input.logs.iter().take(MAX_PILE_LOGS).enumerate() {
+        let mut ring = 'R';
+        if log.is_busy {
+            // A busy session's ring pulses; each log is a step apart so they don't blink together.
+            if (input.tick + i as u64) % 4 < 2 {
+                ring = 'G';
+            } else {
+                ring = 'g';
+            }
+        }
+        let top = bottom - 3 * (i as i32 + 1);
+        let left = 34 + (i as i32 % 2);
+        for (y, line) in LOG.iter().enumerate() {
+            for (x, key) in line.chars().enumerate() {
+                let pixel = match key {
+                    'e' => 'o',
+                    'r' => ring,
+                    other => other,
+                };
+                set_pixel(canvas, left + x as i32, top + y as i32, pixel);
+            }
+        }
+    }
+}
+
+pub fn pixel_frame(input: &FrameInput) -> Canvas {
+    let mut canvas = new_canvas();
+    // A slow sway: shift the whole beaver one pixel back and forth while awake.
+    let mut sway = 0;
+    if !input.is_sleeping && (input.tick / 6) % 2 == 1 {
+        sway = 1;
+    }
+    let left = 1 + sway;
+    let top = 6;
+    draw_woodpile(&mut canvas, input);
+    draw_beaver(&mut canvas, input, left, top);
+    draw_effects(&mut canvas, input, left, top);
+    canvas
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(logs: &[PileLog]) -> FrameInput<'_> {
+        FrameInput {
+            tick: 1,
+            reaction: Reaction::None,
+            reaction_age: 0,
+            is_sleeping: false,
+            is_working: false,
+            logs,
+        }
+    }
+
+    #[test]
+    fn frame_has_the_right_size() {
+        let canvas = pixel_frame(&input(&[]));
+        assert_eq!(canvas.len(), PIXEL_HEIGHT);
+        assert!(canvas.iter().all(|row| row.len() == PIXEL_WIDTH));
+    }
+
+    #[test]
+    fn beaver_is_symmetric_without_tail_and_pile() {
+        let canvas = pixel_frame(&input(&[]));
+        // The head (rows 6 to 17) has no tail beside it, so it mirrors around x = 1 + 9.5.
+        for row in &canvas[6..18] {
+            for x in 1..11 {
+                let mirror = 1 + 19 - (x - 1);
+                let left = row[x].map(|key| key != 'W' && key != 'E');
+                let right = row[mirror].map(|key| key != 'W' && key != 'E');
+                assert_eq!(left, right);
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_has_a_color() {
+        let logs = [PileLog { is_busy: true }, PileLog { is_busy: false }];
+        let mut frame_input = input(&logs);
+        frame_input.is_working = true;
+        let canvas = pixel_frame(&frame_input);
+        for row in &canvas {
+            for key in row.iter().flatten() {
+                assert!(color_of(*key).is_some(), "no color for {key}");
+            }
+        }
+    }
+}

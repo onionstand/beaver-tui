@@ -1,0 +1,15 @@
+[package]
+name = "beaver"
+version = "0.1.0"
+edition = "2021"
+description = "A pixel beaver in the terminal that watches your Claude Code sessions"
+
+[dependencies]
+ratatui = "0.29"
+serde_json = "1"
+regex = "1"
+libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[profile.release]
+opt-level = 3
