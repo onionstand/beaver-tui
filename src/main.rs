@@ -765,8 +765,9 @@ impl App {
                 title_spans.push(Span::raw(format!(" {}", shorten(&pull_request.title, title_room))));
                 lines.push(Line::from(title_spans));
                 let place = format!(
-                    "   {} · {} → {} · {}",
-                    pull_request.repo, pull_request.source_branch, pull_request.target_branch, pull_request.created
+                    // No repo: the Sessions table already shows the folders, and the date is worth more.
+                    "   {} → {} · {}",
+                    pull_request.source_branch, pull_request.target_branch, pull_request.created
                 );
                 lines.push(Line::styled(shorten(&place, width), dim));
             }
@@ -1105,14 +1106,24 @@ impl App {
         hints.push(("↑↓", "scroll"));
         hints.push(("q", "quit"));
 
-        let mut spans = Vec::new();
-        for (cap, label) in &hints {
-            spans.push(Span::styled(format!(" {cap} "), key));
-            spans.push(Span::raw(format!(" {label}  ")));
-        }
-        let full = Line::from(spans);
-        if full.width() <= width {
-            return full;
+        // Too wide: first leave out the hints everyone knows (quit, then scroll, the last two),
+        // and only then fall back to the key caps without labels.
+        let mut shown = hints.len();
+        let fewest_with_labels = hints.len().saturating_sub(2);
+        while shown >= fewest_with_labels {
+            let mut spans = Vec::new();
+            for (cap, label) in &hints[..shown] {
+                spans.push(Span::styled(format!(" {cap} "), key));
+                spans.push(Span::raw(format!(" {label}  ")));
+            }
+            let line = Line::from(spans);
+            if line.width() <= width {
+                return line;
+            }
+            if shown == 0 {
+                break;
+            }
+            shown -= 1;
         }
 
         let mut caps_only = Vec::new();
@@ -1266,6 +1277,10 @@ mod tests {
         let app = App::new();
         let wide = app.keys_line(200);
         assert!(wide.to_string().contains("search"));
+        let full_width = wide.width();
+        let a_bit_short = app.keys_line(full_width - 1).to_string();
+        assert!(a_bit_short.contains("search"), "{a_bit_short}");
+        assert!(!a_bit_short.contains("quit"), "{a_bit_short}");
         let narrow = app.keys_line(60);
         assert!(!narrow.to_string().contains("search"));
         assert!(narrow.to_string().contains(" q "));

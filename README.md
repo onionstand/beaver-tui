@@ -19,7 +19,7 @@ A pixel beaver in your terminal that watches your Claude Code sessions. It runs 
 - **Note line:** "✔ … finished" when a session finishes, and errors. A finished note goes away when the beaver falls asleep; errors stay.
 - **Speech area:** jokes, your sessions report (`~/recent-claude-sessions.md`) with resume commands, your last 60 prompts from all projects, your pull requests, or search results. Passwords and tokens in prompts are masked.
 
-Text that does not fit its panel is cut and ends with `…`. When the key hints do not fit, only the keys are shown.
+Text that does not fit its panel is cut and ends with `…`. When the key hints do not fit, `quit` and then `scroll` are left out; only if that is still too wide are the labels left out.
 
 ## Keys
 
