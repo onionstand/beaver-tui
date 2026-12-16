@@ -7,11 +7,12 @@ A pixel beaver in your terminal that watches your Claude Code sessions. It runs 
 - **Woodpile:** one log per running Claude Code session, at most 8. A busy session's log has a glowing orange ring.
 - **Beaver:**
   - chews a log while any session is busy
-  - shows hearts when a session finishes (busy → idle)
+  - shows hearts when a session finishes (busy → idle), or once in 5 times dances with music notes
   - talks when you open jokes, sessions or prompts
   - sleeps when no session has done anything for 5 minutes
+  - is exhausted (half-closed eyes, slumped, a sweat drop) while a usage limit is at 100%, until that limit resets; this beats everything else
 - **Usage panel:**
-  - what the beaver is doing (working, watching, asleep)
+  - what the beaver is doing (working, watching, asleep, exhausted until a reset time)
   - your 5-hour and 7-day limits, with when they reset and how long until then
   - the total cost of the running sessions
   - your newest pull request on Azure DevOps

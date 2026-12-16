@@ -34,6 +34,10 @@ const FILES_RELOAD: Duration = Duration::from_secs(60);
 const PULL_REQUESTS_RELOAD: Duration = Duration::from_secs(300);
 const NEW_JOKE: Duration = Duration::from_secs(3 * 60);
 const REACTION_TICKS: u64 = 8;
+/// A dance lasts longer than hearts: about 4.5 seconds.
+const DANCE_TICKS: u64 = 15;
+/// One finished session in this many makes the beaver dance instead of showing hearts.
+const DANCE_CHANCE: usize = 5;
 const SLEEP_AFTER_MS: i64 = 5 * 60 * 1000;
 const SESSIONS_PER_PAGE: usize = 4;
 const PROMPTS_PER_PAGE: usize = 6;
@@ -114,6 +118,33 @@ fn reset_parts(resets_at_seconds: i64) -> Option<(String, String)> {
         reset.format("%a %H:%M").to_string()
     };
     Some((when, left))
+}
+
+/// When the beaver stops being exhausted: the reset time (Unix seconds) of a limit at 100%,
+/// the later one if both are. A reset time that has passed counts as reset, because the
+/// percentages only change when a session redraws its status line, and that can be much later.
+fn exhausted_until(limits: &StatusDetails, now_seconds: i64) -> Option<i64> {
+    let rows = [
+        (limits.five_hour_percent, limits.five_hour_resets_at),
+        (limits.seven_day_percent, limits.seven_day_resets_at),
+    ];
+    let mut until: Option<i64> = None;
+    for (percent, resets_at) in rows {
+        let (Some(percent), Some(resets_at)) = (percent, resets_at) else {
+            continue;
+        };
+        if percent < 100.0 || resets_at <= now_seconds {
+            continue;
+        }
+        let is_later = match until {
+            Some(current) => resets_at > current,
+            None => true,
+        };
+        if is_later {
+            until = Some(resets_at);
+        }
+    }
+    until
 }
 
 /// A colored bar and percentage, e.g. "████░░░░░░  42%".
@@ -338,6 +369,12 @@ impl App {
         self.running.iter().any(RunningSession::is_busy)
     }
 
+    /// See `exhausted_until`.
+    fn exhausted_until(&self) -> Option<i64> {
+        let limits = self.newest_limits()?;
+        exhausted_until(limits, now_ms() / 1000)
+    }
+
     fn is_sleeping(&self) -> bool {
         !self.is_any_busy() && self.report_job.is_none() && now_ms() - self.last_activity_ms > SLEEP_AFTER_MS
     }
@@ -370,7 +407,11 @@ impl App {
             self.note = format!("✔ {} finished · {}", finished.join(", "), time);
             self.is_note_good = true;
             self.last_activity_ms = now_ms();
-            self.react(Reaction::Love);
+            if next_index(DANCE_CHANCE, usize::MAX) == 0 {
+                self.react(Reaction::Dance);
+            } else {
+                self.react(Reaction::Love);
+            }
         }
     }
 
@@ -516,7 +557,11 @@ impl App {
         if self.last_pull_requests_load.elapsed() >= PULL_REQUESTS_RELOAD {
             self.reload_pull_requests();
         }
-        if self.reaction != Reaction::None && self.tick - self.reaction_start >= REACTION_TICKS {
+        let mut reaction_ticks = REACTION_TICKS;
+        if self.reaction == Reaction::Dance {
+            reaction_ticks = DANCE_TICKS;
+        }
+        if self.reaction != Reaction::None && self.tick - self.reaction_start >= reaction_ticks {
             self.reaction = Reaction::None;
         }
         if self.last_sessions_check.elapsed() >= SESSIONS_CHECK {
@@ -678,6 +723,7 @@ impl App {
             reaction: self.reaction,
             reaction_age: self.tick - self.reaction_start,
             is_sleeping: self.is_sleeping(),
+            is_exhausted: self.exhausted_until().is_some(),
             is_working: self.is_any_busy() || self.report_job.is_some(),
             logs: &logs,
         };
@@ -864,6 +910,13 @@ impl App {
     }
 
     fn status_line(&self) -> Line<'static> {
+        if let Some(until) = self.exhausted_until() {
+            let mut when = "later".to_string();
+            if let Some((reset_time, _)) = reset_parts(until) {
+                when = reset_time;
+            }
+            return Line::styled(format!("✖ Exhausted · back at {when}"), Style::new().fg(Color::Red));
+        }
         if self.report_job.is_some() {
             return Line::styled(
                 format!("● Making a new sessions report… {}", elapsed_text(self.report_started)),
@@ -1264,6 +1317,30 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+
+    #[test]
+    fn exhausted_only_at_the_limit_and_until_the_reset() {
+        let now = 1_000_000;
+        let mut limits = StatusDetails {
+            five_hour_percent: Some(100.0),
+            five_hour_resets_at: Some(now + 600),
+            seven_day_percent: Some(40.0),
+            seven_day_resets_at: Some(now + 90_000),
+            ..StatusDetails::default()
+        };
+        assert_eq!(exhausted_until(&limits, now), Some(now + 600));
+
+        // The reset time has passed, but no session has redrawn its status line yet.
+        assert_eq!(exhausted_until(&limits, now + 601), None);
+
+        limits.five_hour_percent = Some(99.0);
+        assert_eq!(exhausted_until(&limits, now), None);
+
+        // Both at the limit: back only when the later one resets.
+        limits.five_hour_percent = Some(100.0);
+        limits.seven_day_percent = Some(100.0);
+        assert_eq!(exhausted_until(&limits, now), Some(now + 90_000));
+    }
 
     #[test]
     fn shorten_keeps_short_text_and_cuts_long_text() {

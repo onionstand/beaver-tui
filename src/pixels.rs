@@ -15,6 +15,8 @@ pub enum Reaction {
     None,
     Love,
     Talk,
+    /// Sometimes, instead of hearts, when a session finishes.
+    Dance,
 }
 
 pub struct PileLog {
@@ -26,6 +28,8 @@ pub struct FrameInput<'a> {
     pub reaction: Reaction,
     pub reaction_age: u64,
     pub is_sleeping: bool,
+    /// A usage limit is at 100%: the beaver is worn out until it resets. Beats every other state.
+    pub is_exhausted: bool,
     pub is_working: bool,
     pub logs: &'a [PileLog],
 }
@@ -78,6 +82,12 @@ const PILE_LEFT: i32 = 31;
 
 const HEART: [&str; 4] = ["PP.PP", "PPPPP", ".PPP.", "..P.."];
 
+/// An eighth note: head bottom left, stem and flag on the right.
+const NOTE: [&str; 5] = ["..QQ", "..Q.", "..Q.", "QQQ.", "QQQ."];
+
+/// A sweat drop.
+const DROP: [&str; 3] = [".S.", "SSS", ".S."];
+
 const LETTER_Z: [&str; 4] = ["ZZZZ", "..Z.", ".Z..", "ZZZZ"];
 
 /// The color of a palette key, as (red, green, blue).
@@ -94,6 +104,8 @@ pub fn color_of(key: char) -> Option<(u8, u8, u8)> {
         't' => 0x5e3d22, // tail pattern
         'P' => 0xe0245e, // heart
         'Z' => 0x9fc5e8, // sleep letters
+        'Q' => 0xc39bff, // music notes
+        'S' => 0x7ec8ff, // sweat drop
         'Y' => 0xc08040, // log wood
         'y' => 0x7a4a20, // log ring
         'C' => 0xe0b87a, // wood chips
@@ -145,6 +157,10 @@ fn stamp(canvas: &mut Canvas, sprite: &[&str], left: i32, top: i32) {
 /// Eye pixels for the left eye: [top-left, top-right, bottom-left, bottom-right].
 /// The right eye mirrors them.
 fn eye_pixels(input: &FrameInput) -> [char; 4] {
+    if input.is_exhausted {
+        // Half closed: heavy lids on top, pupils below.
+        return ['D', 'D', 'E', 'E'];
+    }
     if input.is_sleeping {
         return ['B', 'B', 'D', 'D'];
     }
@@ -171,7 +187,7 @@ fn eye_pixels(input: &FrameInput) -> [char; 4] {
 
 /// Teeth pixels: [upper, lower].
 fn teeth_pixels(input: &FrameInput) -> [char; 2] {
-    if input.is_sleeping {
+    if input.is_sleeping || input.is_exhausted {
         return ['W', 'L'];
     }
     if input.is_working {
@@ -180,7 +196,8 @@ fn teeth_pixels(input: &FrameInput) -> [char; 2] {
         }
         return ['W', 'M'];
     }
-    if input.reaction == Reaction::Talk && input.tick % 2 == 0 {
+    let is_singing = input.reaction == Reaction::Talk || is_dancing(input);
+    if is_singing && input.tick % 2 == 0 {
         return ['W', 'M'];
     }
     ['W', 'W']
@@ -192,7 +209,12 @@ fn draw_beaver(canvas: &mut Canvas, input: &FrameInput, left: i32, top: i32) {
 
     // Tail first, so the body covers where they meet. It wags up and down.
     let mut tail_top = top + 13;
-    if !input.is_sleeping && (input.tick / 2) % 2 == 1 {
+    let mut wag_step = input.tick / 2;
+    if is_dancing(input) {
+        wag_step = input.tick;
+    }
+    let tail_is_still = input.is_sleeping || input.is_exhausted;
+    if !tail_is_still && wag_step % 2 == 1 {
         tail_top = top + 14;
     }
     stamp(canvas, &TAIL, left + 18, tail_top);
@@ -231,6 +253,12 @@ fn draw_beaver(canvas: &mut Canvas, input: &FrameInput, left: i32, top: i32) {
 }
 
 fn draw_effects(canvas: &mut Canvas, input: &FrameInput, left: i32, top: i32) {
+    if input.is_exhausted {
+        // A sweat drop runs down beside the head, then starts again.
+        let fall = ((input.tick / 2) % 4) as i32;
+        stamp(canvas, &DROP, left + 21, top + 2 + fall);
+        return;
+    }
     if input.is_working {
         // A log in front of the belly that the beaver chews shorter, then a new one.
         let work_frame = input.tick % WORK_FRAMES;
@@ -266,6 +294,14 @@ fn draw_effects(canvas: &mut Canvas, input: &FrameInput, left: i32, top: i32) {
         if drift >= 2 {
             stamp(canvas, &LETTER_Z, left + 25, top - 4 + (drift - 2));
         }
+        return;
+    }
+    if is_dancing(input) {
+        // Two notes keep floating up and starting again, half a loop apart.
+        let first_rise = (input.reaction_age % 6) as i32;
+        let second_rise = ((input.reaction_age + 3) % 6) as i32;
+        stamp(canvas, &NOTE, left + 21, top + 4 - first_rise);
+        stamp(canvas, &NOTE, left + 26, top + 7 - second_rise);
         return;
     }
     if input.reaction == Reaction::Love {
@@ -305,15 +341,30 @@ fn draw_woodpile(canvas: &mut Canvas, input: &FrameInput) {
     }
 }
 
+/// The dance replaces the hearts, but not chewing or sleeping: those say more about the sessions.
+fn is_dancing(input: &FrameInput) -> bool {
+    input.reaction == Reaction::Dance && !input.is_working && !input.is_sleeping && !input.is_exhausted
+}
+
 pub fn pixel_frame(input: &FrameInput) -> Canvas {
     let mut canvas = new_canvas();
     // A slow sway: shift the whole beaver one pixel back and forth while awake.
     let mut sway = 0;
-    if !input.is_sleeping && (input.tick / 6) % 2 == 1 {
+    let is_still = input.is_sleeping || input.is_exhausted;
+    if !is_still && (input.tick / 6) % 2 == 1 {
         sway = 1;
     }
+    let mut top = 6;
+    if input.is_exhausted {
+        // Slumped one pixel lower.
+        top = 7;
+    }
+    if is_dancing(input) {
+        // Dancing: hop on every other step and lean on every second hop.
+        sway = ((input.tick / 2) % 2) as i32;
+        top = 6 - (input.tick % 2) as i32;
+    }
     let left = 1 + sway;
-    let top = 6;
     draw_woodpile(&mut canvas, input);
     draw_beaver(&mut canvas, input, left, top);
     draw_effects(&mut canvas, input, left, top);
@@ -330,6 +381,7 @@ mod tests {
             reaction: Reaction::None,
             reaction_age: 0,
             is_sleeping: false,
+            is_exhausted: false,
             is_working: false,
             logs,
         }
@@ -346,6 +398,14 @@ mod tests {
         }
         let mut frame_input = input(&logs);
         frame_input.tick = 0;
+        if std::env::var("EXHAUSTED").is_ok() {
+            frame_input.is_exhausted = true;
+        }
+        if std::env::var("DANCE").is_ok() {
+            frame_input.reaction = Reaction::Dance;
+            frame_input.tick = 1;
+            frame_input.reaction_age = 2;
+        }
         let canvas = pixel_frame(&frame_input);
         for row in &canvas {
             let mut line = String::new();
@@ -374,6 +434,38 @@ mod tests {
                 let right = row[mirror].map(|key| key != 'W' && key != 'E');
                 assert_eq!(left, right);
             }
+        }
+    }
+
+    #[test]
+    fn dancing_shows_notes_and_moves_the_beaver() {
+        let mut frame_input = input(&[]);
+        let still = pixel_frame(&frame_input);
+        frame_input.reaction = Reaction::Dance;
+        let dancing = pixel_frame(&frame_input);
+        assert_ne!(still, dancing);
+        let has_note = dancing.iter().flatten().any(|pixel| *pixel == Some('Q'));
+        assert!(has_note);
+        for key in dancing.iter().flatten().flatten() {
+            assert!(color_of(*key).is_some(), "no color for {key}");
+        }
+    }
+
+    #[test]
+    fn exhausted_beats_dancing_and_chewing() {
+        let mut frame_input = input(&[]);
+        frame_input.reaction = Reaction::Dance;
+        frame_input.is_working = true;
+        frame_input.is_exhausted = true;
+        let canvas = pixel_frame(&frame_input);
+        let pixels: Vec<char> = canvas.iter().flatten().flatten().copied().collect();
+        assert!(pixels.contains(&'S'), "no sweat drop");
+        assert!(!pixels.contains(&'Q'), "still dancing");
+        assert!(!pixels.contains(&'C'), "still chewing");
+        // Slumped: the ears start one row lower than at rest (row 6).
+        assert!(canvas[6].iter().all(|pixel| pixel.is_none() || *pixel == Some('S')));
+        for key in &pixels {
+            assert!(color_of(*key).is_some(), "no color for {key}");
         }
     }
 
