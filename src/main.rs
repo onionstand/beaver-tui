@@ -133,6 +133,27 @@ fn last_folder(path: &str) -> String {
     }
 }
 
+/// Cuts text to at most `max_width` columns, ending with "…" when it was longer.
+fn shorten(text: &str, max_width: usize) -> String {
+    if Line::raw(text).width() <= max_width {
+        return text.to_string();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    let mut result = String::new();
+    for character in text.chars() {
+        let mut candidate = result.clone();
+        candidate.push(character);
+        if Line::raw(candidate.as_str()).width() > max_width - 1 {
+            break;
+        }
+        result = candidate;
+    }
+    result.push('…');
+    result
+}
+
 fn panel(title: &str) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
@@ -506,6 +527,11 @@ impl App {
             self.reload_files();
             self.last_files_reload = Instant::now();
         }
+        // "✔ x finished" is news only until the beaver sleeps; next to "Asleep" it reads as a contradiction.
+        // Error notes stay: they still need attention.
+        if self.is_note_good && !self.note.is_empty() && self.is_sleeping() {
+            self.note.clear();
+        }
         if self.last_joke_change.elapsed() >= NEW_JOKE {
             self.joke_index = next_index(JOKES.len(), self.joke_index);
             self.last_joke_change = Instant::now();
@@ -691,9 +717,12 @@ impl App {
     }
 
     /// The panel right of the beaver: what is happening, the usage limits and the cost.
-    fn usage_lines(&self) -> Vec<Line<'static>> {
+    /// `width` is the space inside the panel's borders, so long PR titles can be cut to fit.
+    fn usage_lines(&self, width: usize) -> Vec<Line<'static>> {
         let dim = Style::new().fg(Color::DarkGray);
-        let mut lines = vec![self.status_line(), Line::raw("")];
+        let status = self.status_line();
+        let status_text = shorten(&status.to_string(), width);
+        let mut lines = vec![Line::styled(status_text, status.style), Line::raw("")];
 
         match self.newest_limits() {
             None => lines.push(Line::styled("No usage data yet.", dim)),
@@ -712,7 +741,6 @@ impl App {
                     if let Some((when, left)) = resets_at.and_then(reset_parts) {
                         lines.push(Line::from(vec![
                             Span::raw("       "),
-                            Span::styled("resets ", dim),
                             Span::raw(when),
                             Span::styled(format!(" · in {left}"), dim),
                         ]));
@@ -733,15 +761,14 @@ impl App {
             Some(pull_request) => {
                 let mut title_spans = vec![Span::raw("🔀 ")];
                 title_spans.extend(pull_request_state(pull_request));
-                title_spans.push(Span::raw(format!(" {}", pull_request.title)));
+                let title_room = width.saturating_sub(Line::from(title_spans.clone()).width() + 1);
+                title_spans.push(Span::raw(format!(" {}", shorten(&pull_request.title, title_room))));
                 lines.push(Line::from(title_spans));
-                lines.push(Line::styled(
-                    format!(
-                        "   {} · {} → {} · {}",
-                        pull_request.repo, pull_request.source_branch, pull_request.target_branch, pull_request.created
-                    ),
-                    dim,
-                ));
+                let place = format!(
+                    "   {} · {} → {} · {}",
+                    pull_request.repo, pull_request.source_branch, pull_request.target_branch, pull_request.created
+                );
+                lines.push(Line::styled(shorten(&place, width), dim));
             }
             None if !self.pull_requests_error.is_empty() => {
                 lines.push(Line::styled("🔀 PRs: Azure sign-in needed (press p)", Style::new().fg(Color::Red)));
@@ -790,7 +817,8 @@ impl App {
                 Some(details) if !details.model.is_empty() => {
                     Line::styled(details.model.clone(), Style::new().fg(Color::Magenta))
                 }
-                _ => Line::styled("—", dim),
+                Some(_) => Line::styled("—", dim),
+                None => Line::styled("no status", dim),
             };
             let state_cell = Cell::from(Text::from(vec![state_line, model_line]));
 
@@ -852,7 +880,7 @@ impl App {
         }
         if self.is_sleeping() {
             return Line::styled(
-                "z Asleep · nothing happened for 5 minutes",
+                "z Asleep · idle 5m+",
                 Style::new().fg(Color::DarkGray),
             );
         }
@@ -1038,7 +1066,8 @@ impl App {
         lines
     }
 
-    fn keys_line(&self) -> Line<'static> {
+    /// The key hints. When they do not fit in `width`, only the key caps are shown.
+    fn keys_line(&self, width: usize) -> Line<'static> {
         let key = Style::new().fg(Color::Black).bg(Color::Gray);
         if self.is_typing_search {
             return Line::from(vec![
@@ -1048,33 +1077,50 @@ impl App {
                 Span::styled("   Enter search · Esc cancel", Style::new().fg(Color::DarkGray)),
             ]);
         }
-        let mut spans = vec![
-            Span::styled(" / ", key),
-            Span::raw(" search  "),
-            Span::styled(" j ", key),
-            Span::raw(" joke  "),
-            Span::styled(" s ", key),
-            Span::raw(if self.mode == Mode::Sessions { " next sessions  " } else { " sessions  " }),
-        ];
+        let mut hints: Vec<(&str, &str)> = Vec::new();
+        hints.push(("/", "search"));
+        hints.push(("j", "joke"));
+        if self.mode == Mode::Sessions {
+            hints.push(("s", "next sessions"));
+        } else {
+            hints.push(("s", "sessions"));
+        }
         if self.mode == Mode::Sessions && self.session_index > 0 {
-            spans.push(Span::styled(" b ", key));
-            spans.push(Span::raw(" back  "));
+            hints.push(("b", "back"));
         }
-        spans.push(Span::styled(" r ", key));
-        spans.push(Span::raw(if self.mode == Mode::Prompts { " older prompts  " } else { " prompts  " }));
-        spans.push(Span::styled(" p ", key));
-        spans.push(Span::raw(if self.mode == Mode::PullRequests { " refresh PRs  " } else { " PRs  " }));
-        spans.push(Span::styled(" R ", key));
-        spans.push(Span::raw(" new report  "));
+        if self.mode == Mode::Prompts {
+            hints.push(("r", "older prompts"));
+        } else {
+            hints.push(("r", "prompts"));
+        }
+        if self.mode == Mode::PullRequests {
+            hints.push(("p", "refresh PRs"));
+        } else {
+            hints.push(("p", "PRs"));
+        }
+        hints.push(("R", "new report"));
         if self.mode == Mode::Prompts && self.prompt_page > 0 {
-            spans.push(Span::styled(" n ", key));
-            spans.push(Span::raw(" newer  "));
+            hints.push(("n", "newer"));
         }
-        spans.push(Span::styled(" ↑↓ ", key));
-        spans.push(Span::raw(" scroll  "));
-        spans.push(Span::styled(" q ", key));
-        spans.push(Span::raw(" quit"));
-        Line::from(spans)
+        hints.push(("↑↓", "scroll"));
+        hints.push(("q", "quit"));
+
+        let mut spans = Vec::new();
+        for (cap, label) in &hints {
+            spans.push(Span::styled(format!(" {cap} "), key));
+            spans.push(Span::raw(format!(" {label}  ")));
+        }
+        let full = Line::from(spans);
+        if full.width() <= width {
+            return full;
+        }
+
+        let mut caps_only = Vec::new();
+        for (cap, _) in &hints {
+            caps_only.push(Span::styled(format!(" {cap} "), key));
+            caps_only.push(Span::raw(" "));
+        }
+        Line::from(caps_only)
     }
 
     fn draw(&self, frame: &mut Frame) {
@@ -1104,7 +1150,8 @@ impl App {
             height: picture_area.height,
         };
         frame.render_widget(PixelPicture { canvas: self.picture() }, picture_inner);
-        frame.render_widget(Paragraph::new(self.usage_lines()).block(panel("Usage")), usage_area);
+        let usage_inner_width = usage_area.width.saturating_sub(2) as usize;
+        frame.render_widget(Paragraph::new(self.usage_lines(usage_inner_width)).block(panel("Usage")), usage_area);
 
         if self.running_error.is_empty() {
             frame.render_widget(self.sessions_table(), sessions_area);
@@ -1124,7 +1171,7 @@ impl App {
             .scroll((self.scroll, 0))
             .block(panel("💬 Beaver says"));
         frame.render_widget(speech, speech_area);
-        frame.render_widget(Paragraph::new(self.keys_line()), keys_area);
+        frame.render_widget(Paragraph::new(self.keys_line(keys_area.width as usize)), keys_area);
     }
 }
 
@@ -1207,6 +1254,23 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
+    #[test]
+    fn shorten_keeps_short_text_and_cuts_long_text() {
+        assert_eq!(shorten("abc", 5), "abc");
+        assert_eq!(shorten("abcdef", 5), "abcd…");
+        assert_eq!(shorten("abcdef", 0), "");
+    }
+
+    #[test]
+    fn keys_line_drops_labels_when_too_narrow() {
+        let app = App::new();
+        let wide = app.keys_line(200);
+        assert!(wide.to_string().contains("search"));
+        let narrow = app.keys_line(60);
+        assert!(!narrow.to_string().contains("search"));
+        assert!(narrow.to_string().contains(" q "));
+    }
+
     /// Prints one frame with your real data: `cargo test preview -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1223,7 +1287,10 @@ mod tests {
         if std::env::var("PREVIEW_MODE").as_deref() == Ok("prs") {
             app.mode = Mode::PullRequests;
         }
-        let mut terminal = Terminal::new(TestBackend::new(110, 44)).expect("test terminal");
+        let mut terminal = Terminal::new(TestBackend::new(
+            std::env::var("PREVIEW_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(110),
+            44,
+        )).expect("test terminal");
         terminal.draw(|frame| app.draw(frame)).expect("draw");
         let buffer = terminal.backend().buffer();
         for y in 0..buffer.area.height {

@@ -4,25 +4,37 @@ A pixel beaver in your terminal that watches your Claude Code sessions. It runs 
 
 ## What it shows
 
-- **Woodpile:** one log per running Claude Code session. A busy session's log has a glowing orange ring.
+- **Woodpile:** one log per running Claude Code session, at most 8. A busy session's log has a glowing orange ring.
 - **Beaver:**
   - chews a log while any session is busy
   - shows hearts when a session finishes (busy → idle)
   - talks when you open jokes, sessions or prompts
   - sleeps when no session has done anything for 5 minutes
-- **Speech area:** jokes, your sessions report (`~/recent-claude-sessions.md`) with resume commands, or your last 60 prompts from all projects. Passwords and tokens in prompts are masked.
+- **Usage panel:**
+  - what the beaver is doing (working, watching, asleep)
+  - your 5-hour and 7-day limits, with when they reset and how long until then
+  - the total cost of the running sessions
+  - your newest pull request on Azure DevOps
+- **Sessions table:** for each running session, its name, folder, branch, state, model, context use and cost. A session shows `no status` until its status line has drawn once.
+- **Note line:** "✔ … finished" when a session finishes, and errors. A finished note goes away when the beaver falls asleep; errors stay.
+- **Speech area:** jokes, your sessions report (`~/recent-claude-sessions.md`) with resume commands, your last 60 prompts from all projects, your pull requests, or search results. Passwords and tokens in prompts are masked.
+
+Text that does not fit its panel is cut and ends with `…`. When the key hints do not fit, only the keys are shown.
 
 ## Keys
 
 | Key | Action |
 |---|---|
+| `/` | search the sessions report and your prompts (every word must match; `Enter` searches, `Esc` cancels) |
 | `j` | another joke |
 | `s` | sessions (press again for the next 4) |
 | `b` | previous sessions |
 | `r` | prompts (press again for older ones) |
 | `n` | newer prompts |
-| `↑` `↓` `PgUp` `PgDn` | scroll the speech area |
-| `q` / `Esc` | quit |
+| `p` | pull requests (press again to load them again) |
+| `R` | make a new sessions report (see below) |
+| `↑` `↓` `PgUp` `PgDn` `Home` | scroll the speech area |
+| `q` / `Esc` / `Ctrl+C` | quit |
 
 ## Build and run
 
@@ -38,11 +50,24 @@ cargo install --path ~/beaver-tui
 beaver
 ```
 
+To print one frame with your real data, for example at the width of a narrow panel:
+
+```bash
+PREVIEW_WIDTH=82 cargo test preview -- --ignored --nocapture
+```
+
 ## Data it reads
 
 - `~/.claude/sessions/<pid>.json`, every 3 seconds. The `.key` files in that folder are never opened.
+- `~/.claude/beaver-status/<session-id>.json`, for model, cost, context and limits. Your status line script (`~/.claude/statusline.sh`) writes these each time it draws.
 - `~/recent-claude-sessions.md` and the end of `~/.claude/history.jsonl`, every minute and when you press `s` or `r`.
+- Your 20 newest pull requests, from `az` (Azure DevOps), at start, every 5 minutes and when you press `p`. If the sign-in has expired, the Usage panel says so.
 
-It writes nothing.
+## What it writes and runs
+
+The beaver writes nothing on its own. Only `R` changes files:
+
+- It runs `claude -p /sessions-report` in your home folder, in the background. That Claude may only run `~/luka/extract_sessions.py`, read files, and write `~/recent-claude-sessions.md`.
+- Claude's output goes to `~/.claude/beaver-report.log`, so you can see why a report failed.
 
 A terminal with true color (24-bit) is needed for the pixel colors. iTerm2, Ghostty, kitty, WezTerm and recent macOS Terminal versions support it.
