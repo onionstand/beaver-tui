@@ -3,7 +3,7 @@
 //! The picture is a grid of pixels. Each terminal cell shows two pixels stacked:
 //! the top one as the foreground of '▀', the bottom one as its background.
 
-pub const PIXEL_WIDTH: usize = 50;
+pub const PIXEL_WIDTH: usize = 40;
 pub const PIXEL_HEIGHT: usize = 26;
 pub const CELL_ROWS: usize = PIXEL_HEIGHT / 2;
 
@@ -69,7 +69,12 @@ const TAIL: [&str; 5] = [
 ];
 
 /// A log seen from the side, cut end on the right. e = end, r = ring.
-const LOG: [&str; 3] = ["KKKKKKKKKKee.", "YYYYYYYYYerre", "KKKKKKKKKKee."];
+/// Short, so the pile sits close to the beaver and the Usage panel gets the width.
+const LOG: [&str; 3] = ["KKKKKee.", "YYYYerre", "KKKKKee."];
+
+/// Where the pile starts: two pixels right of the tail tip (x = 29 when the beaver sways),
+/// so the wagging tail never touches a log.
+const PILE_LEFT: i32 = 31;
 
 const HEART: [&str; 4] = ["PP.PP", "PPPPP", ".PPP.", "..P.."];
 
@@ -286,7 +291,7 @@ fn draw_woodpile(canvas: &mut Canvas, input: &FrameInput) {
             }
         }
         let top = bottom - 3 * (i as i32 + 1);
-        let left = 34 + (i as i32 % 2);
+        let left = PILE_LEFT + (i as i32 % 2);
         for (y, line) in LOG.iter().enumerate() {
             for (x, key) in line.chars().enumerate() {
                 let pixel = match key {
@@ -327,6 +332,27 @@ mod tests {
             is_sleeping: false,
             is_working: false,
             logs,
+        }
+    }
+
+    /// Prints the canvas as palette keys: `PILE_LOGS=5 cargo test pile_preview -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn pile_preview() {
+        let count: usize = std::env::var("PILE_LOGS").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
+        let mut logs = Vec::new();
+        for i in 0..count {
+            logs.push(PileLog { is_busy: i == 1 });
+        }
+        let mut frame_input = input(&logs);
+        frame_input.tick = 0;
+        let canvas = pixel_frame(&frame_input);
+        for row in &canvas {
+            let mut line = String::new();
+            for pixel in row {
+                line.push(pixel.unwrap_or('.'));
+            }
+            println!("{line}");
         }
     }
 
