@@ -44,12 +44,14 @@ cd ~/beaver-tui
 cargo run --release
 ```
 
-To install it as a `beaver` command:
+To install it as a `beaver` command (in `~/.local/bin`):
 
 ```bash
-cargo install --path ~/beaver-tui
+cargo install --path ~/beaver-tui --root ~/.local
 beaver
 ```
+
+`--root ~/.local` is needed because Rust comes from Homebrew here, so the default folder, `~/.cargo/bin`, is not on `PATH`. `cargo install` always builds in release mode. Run it again after every change to update the `beaver` command.
 
 To print one frame with your real data, for example at the width of a narrow panel:
 
