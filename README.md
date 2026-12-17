@@ -16,7 +16,7 @@ A pixel beaver in your terminal that watches your Claude Code sessions. It runs 
   - your 5-hour and 7-day limits, with when they reset and how long until then
   - the total cost of the running sessions
   - your newest pull request on Azure DevOps
-- **Sessions table:** for each running session, its name, folder, branch, state, model, context use and cost. A session shows `no status` until its status line has drawn once.
+- **Sessions table:** for each running session, its name, folder, branch, state, model and effort (for example `Opus 5.5 · high`), context use and cost. A session shows `no status` until its status line has drawn once.
 - **Note line:** "✔ … finished" when a session finishes, and errors. A finished note goes away when the beaver falls asleep; errors stay.
 - **Speech area:** jokes, your sessions report (`~/recent-claude-sessions.md`) with resume commands, your last 60 prompts from all projects, your pull requests, or search results. Passwords and tokens in prompts are masked.
 
@@ -62,7 +62,7 @@ PREVIEW_WIDTH=82 cargo test preview -- --ignored --nocapture
 ## Data it reads
 
 - `~/.claude/sessions/<pid>.json`, every 3 seconds. The `.key` files in that folder are never opened.
-- `~/.claude/beaver-status/<session-id>.json`, for model, cost, context and limits. Your status line script (`~/.claude/statusline.sh`) writes these each time it draws.
+- `~/.claude/beaver-status/<session-id>.json`, for model, effort, cost, context and limits. Your status line script (`~/.claude/statusline.sh`) writes these each time it draws.
 - `~/recent-claude-sessions.md` and the end of `~/.claude/history.jsonl`, every minute and when you press `s` or `r`.
 - Your 20 newest pull requests, from `az` (Azure DevOps), at start, every 5 minutes and when you press `p`. If the sign-in has expired, the Usage panel says so.
 

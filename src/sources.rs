@@ -200,6 +200,9 @@ fn visible_sessions(records: Vec<(u32, Value)>, is_alive: impl Fn(u32) -> bool) 
 #[derive(Clone, Debug, Default)]
 pub struct StatusDetails {
     pub model: String,
+    /// The session's effort level ("low" … "max"); empty when the model has none
+    /// or the status line has not saved it yet.
+    pub effort: String,
     pub cost_usd: f64,
     pub context_percent: Option<f64>,
     pub five_hour_percent: Option<f64>,
@@ -233,6 +236,7 @@ pub fn load_status_details() -> HashMap<String, StatusDetails> {
             session_id.to_string(),
             StatusDetails {
                 model: text_field(&record, "model").unwrap_or_default(),
+                effort: text_field(&record, "effort").unwrap_or_default(),
                 cost_usd: record.get("cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
                 context_percent: record.get("context_percent").and_then(Value::as_f64),
                 five_hour_percent: record.get("five_hour_percent").and_then(Value::as_f64),

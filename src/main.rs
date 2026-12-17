@@ -858,11 +858,16 @@ impl App {
             }
             let session_cell = Cell::from(Text::from(vec![name_line, Line::from(place_spans)]));
 
-            // Column 3: the state, then the model.
+            // Column 3: the state, then the model and its effort.
             let state_line = Line::styled(session.status.clone(), Style::new().fg(state_color));
             let model_line = match details {
                 Some(details) if !details.model.is_empty() => {
-                    Line::styled(details.model.clone(), Style::new().fg(Color::Magenta))
+                    let mut spans = vec![Span::styled(details.model.clone(), Style::new().fg(Color::Magenta))];
+                    if !details.effort.is_empty() {
+                        spans.push(Span::styled(" · ", dim));
+                        spans.push(Span::styled(details.effort.clone(), Style::new().fg(Color::Magenta)));
+                    }
+                    Line::from(spans)
                 }
                 Some(_) => Line::styled("—", dim),
                 None => Line::styled("no status", dim),
@@ -899,7 +904,8 @@ impl App {
         let widths = [
             Constraint::Length(1),
             Constraint::Max(48),
-            Constraint::Length(9),
+            // Wide enough for "Opus 5.5 · xhigh".
+            Constraint::Length(16),
             Constraint::Length(15),
         ];
         Table::new(rows, widths)
