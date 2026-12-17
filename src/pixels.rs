@@ -17,6 +17,8 @@ pub enum Reaction {
     Talk,
     /// Sometimes, instead of hearts, when a session finishes.
     Dance,
+    /// At its own joke, when you press `j`.
+    Laugh,
 }
 
 pub struct PileLog {
@@ -85,6 +87,9 @@ const HEART: [&str; 4] = ["PP.PP", "PPPPP", ".PPP.", "..P.."];
 /// An eighth note: head bottom left, stem and flag on the right.
 const NOTE: [&str; 5] = ["..QQ", "..Q.", "..Q.", "QQQ.", "QQQ."];
 
+/// "HA", laughed beside the head.
+const HA: [&str; 5] = ["J.J..J.", "J.J.J.J", "JJJ.JJJ", "J.J.J.J", "J.J.J.J"];
+
 /// A sweat drop.
 const DROP: [&str; 3] = [".S.", "SSS", ".S."];
 
@@ -106,6 +111,7 @@ pub fn color_of(key: char) -> Option<(u8, u8, u8)> {
         'Z' => 0x9fc5e8, // sleep letters
         'Q' => 0xc39bff, // music notes
         'S' => 0x7ec8ff, // sweat drop
+        'J' => 0xffd34d, // laughing "HA"
         'Y' => 0xc08040, // log wood
         'y' => 0x7a4a20, // log ring
         'C' => 0xe0b87a, // wood chips
@@ -173,6 +179,10 @@ fn eye_pixels(input: &FrameInput) -> [char; 4] {
     if input.reaction == Reaction::Talk {
         return ['E', 'E', 'B', 'B'];
     }
+    if is_laughing(input) {
+        // Squeezed shut: a dark line on top, like ^ ^.
+        return ['D', 'D', 'B', 'B'];
+    }
     // A short blink about every five seconds.
     if input.tick % 17 == 0 {
         return ['B', 'B', 'D', 'D'];
@@ -194,6 +204,10 @@ fn teeth_pixels(input: &FrameInput) -> [char; 2] {
         if input.tick % 2 == 0 {
             return ['W', 'W'];
         }
+        return ['W', 'M'];
+    }
+    if is_laughing(input) {
+        // Mouth wide open the whole time.
         return ['W', 'M'];
     }
     let is_singing = input.reaction == Reaction::Talk || is_dancing(input);
@@ -304,6 +318,15 @@ fn draw_effects(canvas: &mut Canvas, input: &FrameInput, left: i32, top: i32) {
         stamp(canvas, &NOTE, left + 26, top + 7 - second_rise);
         return;
     }
+    if is_laughing(input) {
+        // "HA" shakes with the beaver; a second, higher "HA" follows.
+        let shake = (input.tick % 2) as i32;
+        stamp(canvas, &HA, left + 21, top + 5 - shake);
+        if input.reaction_age >= 2 {
+            stamp(canvas, &HA, left + 22, top - 2 + shake);
+        }
+        return;
+    }
     if input.reaction == Reaction::Love {
         let rise = input.reaction_age.min(6) as i32;
         stamp(canvas, &HEART, left + 21, top + 6 - rise);
@@ -346,6 +369,11 @@ fn is_dancing(input: &FrameInput) -> bool {
     input.reaction == Reaction::Dance && !input.is_working && !input.is_sleeping && !input.is_exhausted
 }
 
+/// Laughing, like dancing, gives way to chewing, sleeping and being worn out.
+fn is_laughing(input: &FrameInput) -> bool {
+    input.reaction == Reaction::Laugh && !input.is_working && !input.is_sleeping && !input.is_exhausted
+}
+
 pub fn pixel_frame(input: &FrameInput) -> Canvas {
     let mut canvas = new_canvas();
     // A slow sway: shift the whole beaver one pixel back and forth while awake.
@@ -362,6 +390,11 @@ pub fn pixel_frame(input: &FrameInput) -> Canvas {
     if is_dancing(input) {
         // Dancing: hop on every other step and lean on every second hop.
         sway = ((input.tick / 2) % 2) as i32;
+        top = 6 - (input.tick % 2) as i32;
+    }
+    if is_laughing(input) {
+        // Shaking with laughter: a quick bounce on every step, no sway.
+        sway = 0;
         top = 6 - (input.tick % 2) as i32;
     }
     let left = 1 + sway;
@@ -400,6 +433,10 @@ mod tests {
         frame_input.tick = 0;
         if std::env::var("EXHAUSTED").is_ok() {
             frame_input.is_exhausted = true;
+        }
+        if std::env::var("LAUGH").is_ok() {
+            frame_input.reaction = Reaction::Laugh;
+            frame_input.reaction_age = 2;
         }
         if std::env::var("DANCE").is_ok() {
             frame_input.reaction = Reaction::Dance;
@@ -449,6 +486,24 @@ mod tests {
         for key in dancing.iter().flatten().flatten() {
             assert!(color_of(*key).is_some(), "no color for {key}");
         }
+    }
+
+    #[test]
+    fn laughing_shows_ha_and_closes_the_eyes() {
+        let mut frame_input = input(&[]);
+        frame_input.reaction = Reaction::Laugh;
+        frame_input.reaction_age = 2;
+        let canvas = pixel_frame(&frame_input);
+        let pixels: Vec<char> = canvas.iter().flatten().flatten().copied().collect();
+        assert!(pixels.contains(&'J'), "no HA");
+        assert!(!pixels.contains(&'E'), "eyes still open");
+        for key in &pixels {
+            assert!(color_of(*key).is_some(), "no color for {key}");
+        }
+
+        frame_input.is_working = true;
+        let canvas = pixel_frame(&frame_input);
+        assert!(!canvas.iter().flatten().any(|pixel| *pixel == Some('J')), "laughs while chewing");
     }
 
     #[test]

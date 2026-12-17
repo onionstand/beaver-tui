@@ -591,7 +591,7 @@ impl App {
         self.joke_index = next_index(JOKES.len(), self.joke_index);
         self.last_joke_change = Instant::now();
         self.scroll = 0;
-        self.react(Reaction::Talk);
+        self.react(Reaction::Laugh);
     }
 
     fn show_sessions(&mut self) {

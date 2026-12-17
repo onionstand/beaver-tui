@@ -8,7 +8,8 @@ A pixel beaver in your terminal that watches your Claude Code sessions. It runs 
 - **Beaver:**
   - chews a log while any session is busy
   - shows hearts when a session finishes (busy → idle), or once in 5 times dances with music notes
-  - talks when you open jokes, sessions or prompts
+  - laughs at its own joke when you press `j`, with a shaking "HA HA"
+  - talks when you open sessions or prompts, and when a new joke comes by itself
   - sleeps when no session has done anything for 5 minutes
   - is exhausted (half-closed eyes, slumped, a sweat drop) while a usage limit is at 100%, until that limit resets; this beats everything else
 - **Usage panel:**
