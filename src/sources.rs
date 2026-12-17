@@ -142,7 +142,9 @@ pub fn load_running_sessions() -> Result<Vec<RunningSession>, String> {
 
 /// Keeps the sessions a person actually has open:
 /// - drops spare processes Claude Code starts ahead of time (`spare: true`)
-/// - drops a background job another session has parked (`parkedJobId`), so it isn't counted twice
+/// - drops a background job another session has parked (`parkedJobId`), so it isn't counted twice.
+///   The job does the work, so the session's row shows the job's state: the session's own record
+///   stays `idle` from the moment it parked the job.
 /// - drops entries whose process has ended (a file a crashed session left behind)
 ///
 /// Sorted with busy sessions first, then the most recently active.
@@ -151,6 +153,21 @@ fn visible_sessions(records: Vec<(u32, Value)>, is_alive: impl Fn(u32) -> bool) 
     for (_, record) in &records {
         if let Some(job_id) = text_field(record, "parkedJobId") {
             parked_job_ids.push(job_id);
+        }
+    }
+
+    // A parked job's record, by its job ID, for the session that parked it.
+    let mut parked_jobs: HashMap<String, Value> = HashMap::new();
+    for (file_pid, record) in &records {
+        let Some(job_id) = text_field(record, "jobId") else {
+            continue;
+        };
+        if !parked_job_ids.contains(&job_id) {
+            continue;
+        }
+        let pid = record.get("pid").and_then(Value::as_u64).map(|pid| pid as u32).unwrap_or(*file_pid);
+        if is_alive(pid) {
+            parked_jobs.insert(job_id, record.clone());
         }
     }
 
@@ -169,13 +186,20 @@ fn visible_sessions(records: Vec<(u32, Value)>, is_alive: impl Fn(u32) -> bool) 
         if !is_alive(pid) {
             continue;
         }
-        let session_id = text_field(&record, "sessionId").unwrap_or_default();
         let name = text_field(&record, "name").unwrap_or_else(|| pid.to_string());
         let cwd_path = text_field(&record, "cwd").unwrap_or_default();
         let branch = git_branch(Path::new(&cwd_path)).unwrap_or_default();
         let cwd = short_home(&cwd_path);
-        let status = text_field(&record, "status").unwrap_or_else(|| "unknown".to_string());
-        let updated_at = record.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
+        // The record that knows the session's state: its parked job if it has one running.
+        let mut state_record = &record;
+        if let Some(job_id) = text_field(&record, "parkedJobId") {
+            if let Some(job_record) = parked_jobs.get(&job_id) {
+                state_record = job_record;
+            }
+        }
+        let session_id = text_field(state_record, "sessionId").unwrap_or_default();
+        let status = text_field(state_record, "status").unwrap_or_else(|| "unknown".to_string());
+        let updated_at = state_record.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
         sessions.push(RunningSession {
             pid,
             session_id,
@@ -568,15 +592,30 @@ mod tests {
     fn hides_spares_parked_jobs_and_ended_processes() {
         let records = vec![
             (1, serde_json::json!({"pid": 1, "sessionId": "s-1", "name": "open-session", "status": "idle", "parkedJobId": "job-b"})),
-            (2, serde_json::json!({"pid": 2, "name": "parked-job", "status": "idle", "jobId": "job-b"})),
+            (2, serde_json::json!({"pid": 2, "sessionId": "s-2", "name": "parked-job", "status": "busy", "updatedAt": 50, "jobId": "job-b"})),
             (3, serde_json::json!({"pid": 3, "name": "spare", "status": "idle", "spare": true})),
             (4, serde_json::json!({"pid": 4, "name": "ended", "status": "idle"})),
             (5, serde_json::json!({"pid": 5, "name": "background-work", "status": "busy", "jobId": "job-c"})),
         ];
         let sessions = visible_sessions(records, |pid| pid != 4);
         let names: Vec<&str> = sessions.iter().map(|session| session.name.as_str()).collect();
-        assert_eq!(names, vec!["background-work", "open-session"]);
-        assert_eq!(sessions[1].session_id, "s-1");
+        assert_eq!(names, vec!["open-session", "background-work"]);
+        // The open session shows its parked job's state: the job does the work.
+        assert_eq!(sessions[0].session_id, "s-2");
+        assert_eq!(sessions[0].status, "busy");
+        assert_eq!(sessions[0].updated_at, 50);
+    }
+
+    #[test]
+    fn a_session_whose_parked_job_ended_keeps_its_own_state() {
+        let records = vec![
+            (1, serde_json::json!({"pid": 1, "sessionId": "s-1", "name": "open-session", "status": "idle", "parkedJobId": "job-b"})),
+            (2, serde_json::json!({"pid": 2, "sessionId": "s-2", "name": "parked-job", "status": "busy", "jobId": "job-b"})),
+        ];
+        let sessions = visible_sessions(records, |pid| pid != 2);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "s-1");
+        assert_eq!(sessions[0].status, "idle");
     }
 
     /// Checks your real report: `cargo test real_report -- --ignored --nocapture`
