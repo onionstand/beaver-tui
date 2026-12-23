@@ -225,7 +225,7 @@ fn visible_sessions(records: Vec<(u32, Value)>, is_alive: impl Fn(u32) -> bool) 
 
 // ---------------------------------------------------------------- status line details
 
-/// What the status line shows for one session, saved by `~/.claude/statusline.sh`
+/// One session's status line details, saved by `~/.claude/beaver-feed.sh`
 /// to `~/.claude/beaver-status/<session-id>.json` each time it draws.
 #[derive(Clone, Debug, Default)]
 pub struct StatusDetails {

@@ -64,7 +64,7 @@ PREVIEW_WIDTH=82 cargo test preview -- --ignored --nocapture
 ## Data it reads
 
 - `~/.claude/sessions/<pid>.json`, every 3 seconds. The `.key` files in that folder are never opened. A session that moved its work to a background job shows the job's state, cost and model.
-- `~/.claude/beaver-status/<session-id>.json`, for model, effort, cost, context and limits. Your status line script (`~/.claude/statusline.sh`) writes these each time it draws.
+- `~/.claude/beaver-status/<session-id>.json`, for model, effort, cost, context and limits. Your status line script writes these each time Claude Code draws the status line: `~/.claude/beaver-feed.sh`, which draws nothing and only saves them. In esb-op the project's status line runs it and shows only the graft lines.
 - `~/recent-claude-sessions.md` and the end of `~/.claude/history.jsonl`, every minute and when you press `s` or `r`.
 - Your 20 newest pull requests, from `az` (Azure DevOps), at start, every 5 minutes and when you press `p`. If the sign-in has expired, the Usage panel says so.
 
