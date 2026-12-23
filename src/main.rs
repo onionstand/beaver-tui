@@ -43,6 +43,8 @@ const SESSIONS_PER_PAGE: usize = 4;
 const PROMPTS_PER_PAGE: usize = 6;
 
 const BUSY_COLOR: Color = Color::Rgb(0xff, 0xa2, 0x1f);
+/// The question mark's colour: a session waits for you.
+const WAITING_COLOR: Color = Color::Rgb(0xff, 0x5f, 0xd7);
 const GOOD_COLOR: Color = Color::Rgb(0x8f, 0xe0, 0x8a);
 
 const JOKES: [&str; 18] = [
@@ -118,6 +120,12 @@ fn reset_parts(resets_at_seconds: i64) -> Option<(String, String)> {
         reset.format("%a %H:%M").to_string()
     };
     Some((when, left))
+}
+
+/// A session finished its work: it was working, or waiting for the user's answer, and now is idle.
+fn has_finished(status_before: Option<&str>, status_now: &str) -> bool {
+    let was_working = status_before == Some("busy") || status_before == Some("waiting");
+    was_working && status_now == "idle"
 }
 
 /// When the beaver stops being exhausted: the reset time (Unix seconds) of a limit at 100%,
@@ -375,8 +383,13 @@ impl App {
         exhausted_until(limits, now_ms() / 1000)
     }
 
+    fn is_any_waiting(&self) -> bool {
+        self.running.iter().any(RunningSession::is_waiting)
+    }
+
     fn is_sleeping(&self) -> bool {
-        !self.is_any_busy() && self.report_job.is_none() && now_ms() - self.last_activity_ms > SLEEP_AFTER_MS
+        let is_quiet = !self.is_any_busy() && !self.is_any_waiting() && self.report_job.is_none();
+        is_quiet && now_ms() - self.last_activity_ms > SLEEP_AFTER_MS
     }
 
     fn check_sessions(&mut self) {
@@ -394,8 +407,7 @@ impl App {
         for session in &sessions {
             self.last_activity_ms = self.last_activity_ms.max(session.updated_at);
             let before = self.last_status_by_pid.insert(session.pid, session.status.clone());
-            let was_busy = before.as_deref() == Some("busy");
-            if self.has_seen_sessions && was_busy && session.status == "idle" {
+            if self.has_seen_sessions && has_finished(before.as_deref(), &session.status) {
                 finished.push(session.name.clone());
             }
         }
@@ -716,6 +728,7 @@ impl App {
             .iter()
             .map(|session| PileLog {
                 is_busy: session.is_busy(),
+                is_waiting: session.is_waiting(),
             })
             .collect();
         let input = FrameInput {
@@ -725,6 +738,7 @@ impl App {
             is_sleeping: self.is_sleeping(),
             is_exhausted: self.exhausted_until().is_some(),
             is_working: self.is_any_busy() || self.report_job.is_some(),
+            is_waiting: self.is_any_waiting(),
             logs: &logs,
         };
         pixel_frame(&input)
@@ -847,6 +861,9 @@ impl App {
             if session.is_busy() {
                 state_color = BUSY_COLOR;
             }
+            if session.is_waiting() {
+                state_color = WAITING_COLOR;
+            }
             let details = self.details.get(&session.session_id);
 
             // Column 2: the name, then where it runs.
@@ -922,6 +939,15 @@ impl App {
                 when = reset_time;
             }
             return Line::styled(format!("✖ Exhausted · back at {when}"), Style::new().fg(Color::Red));
+        }
+        let waiting: Vec<String> = self
+            .running
+            .iter()
+            .filter(|session| session.is_waiting())
+            .map(|session| session.name.clone())
+            .collect();
+        if !waiting.is_empty() {
+            return Line::styled(format!("? Waiting for you: {}", waiting.join(", ")), Style::new().fg(WAITING_COLOR));
         }
         if self.report_job.is_some() {
             return Line::styled(
@@ -1323,6 +1349,16 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+
+    #[test]
+    fn a_session_finishes_also_after_waiting_for_the_user() {
+        assert!(has_finished(Some("busy"), "idle"));
+        // busy → waiting (a question or permission) → idle is a finish too.
+        assert!(has_finished(Some("waiting"), "idle"));
+        assert!(!has_finished(Some("busy"), "waiting"));
+        assert!(!has_finished(Some("idle"), "idle"));
+        assert!(!has_finished(None, "idle"));
+    }
 
     #[test]
     fn exhausted_only_at_the_limit_and_until_the_reset() {

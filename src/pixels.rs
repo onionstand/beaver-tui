@@ -23,6 +23,7 @@ pub enum Reaction {
 
 pub struct PileLog {
     pub is_busy: bool,
+    pub is_waiting: bool,
 }
 
 pub struct FrameInput<'a> {
@@ -33,6 +34,9 @@ pub struct FrameInput<'a> {
     /// A usage limit is at 100%: the beaver is worn out until it resets. Beats every other state.
     pub is_exhausted: bool,
     pub is_working: bool,
+    /// A session asked a question or needs permission. Beats working and sleeping:
+    /// the beaver stops and looks at you, because nothing goes on until you answer.
+    pub is_waiting: bool,
     pub logs: &'a [PileLog],
 }
 
@@ -90,6 +94,9 @@ const NOTE: [&str; 5] = ["..QQ", "..Q.", "..Q.", "QQQ.", "QQQ."];
 /// "HA", laughed beside the head.
 const HA: [&str; 5] = ["J.J..J.", "J.J.J.J", "JJJ.JJJ", "J.J.J.J", "J.J.J.J"];
 
+/// A question mark, beside the head while a session waits for you.
+const QUESTION: [&str; 6] = [".AA.", "A..A", "...A", "..A.", "....", "..A."];
+
 /// A sweat drop.
 const DROP: [&str; 3] = [".S.", "SSS", ".S."];
 
@@ -111,6 +118,7 @@ pub fn color_of(key: char) -> Option<(u8, u8, u8)> {
         'Z' => 0x9fc5e8, // sleep letters
         'Q' => 0xc39bff, // music notes
         'S' => 0x7ec8ff, // sweat drop
+        'A' => 0xff5fd7, // question mark, and the ring of a waiting session's log
         'J' => 0xffd34d, // laughing "HA"
         'Y' => 0xc08040, // log wood
         'y' => 0x7a4a20, // log ring
@@ -166,6 +174,10 @@ fn eye_pixels(input: &FrameInput) -> [char; 4] {
     if input.is_exhausted {
         // Half closed: heavy lids on top, pupils below.
         return ['D', 'D', 'E', 'E'];
+    }
+    if input.is_waiting {
+        // Wide awake and looking at you: no blink, no looking around.
+        return ['W', 'E', 'E', 'E'];
     }
     if input.is_sleeping {
         return ['B', 'B', 'D', 'D'];
@@ -302,6 +314,12 @@ fn draw_effects(canvas: &mut Canvas, input: &FrameInput, left: i32, top: i32) {
         }
         return;
     }
+    if input.is_waiting {
+        // The question mark bobs a little, so it catches the eye.
+        let bob = ((input.tick / 2) % 2) as i32;
+        stamp(canvas, &QUESTION, left + 22, top + 1 - bob);
+        return;
+    }
     if input.is_sleeping {
         let drift = ((input.tick / 3) % 4) as i32;
         stamp(canvas, &LETTER_Z, left + 20, top + 2 - drift);
@@ -341,7 +359,9 @@ fn draw_woodpile(canvas: &mut Canvas, input: &FrameInput) {
     let bottom = PIXEL_HEIGHT as i32 - 1;
     for (i, log) in input.logs.iter().take(MAX_PILE_LOGS).enumerate() {
         let mut ring = 'R';
-        if log.is_busy {
+        if log.is_waiting {
+            ring = 'A';
+        } else if log.is_busy {
             // A busy session's ring pulses; each log is a step apart so they don't blink together.
             if (input.tick + i as u64) % 4 < 2 {
                 ring = 'G';
@@ -366,19 +386,47 @@ fn draw_woodpile(canvas: &mut Canvas, input: &FrameInput) {
 
 /// The dance replaces the hearts, but not chewing or sleeping: those say more about the sessions.
 fn is_dancing(input: &FrameInput) -> bool {
-    input.reaction == Reaction::Dance && !input.is_working && !input.is_sleeping && !input.is_exhausted
+    input.reaction == Reaction::Dance && is_free(input)
 }
 
 /// Laughing, like dancing, gives way to chewing, sleeping and being worn out.
 fn is_laughing(input: &FrameInput) -> bool {
-    input.reaction == Reaction::Laugh && !input.is_working && !input.is_sleeping && !input.is_exhausted
+    input.reaction == Reaction::Laugh && is_free(input)
+}
+
+/// Not busy with anything that says more about the sessions than a dance or a laugh.
+fn is_free(input: &FrameInput) -> bool {
+    !input.is_working && !input.is_sleeping && !input.is_exhausted && !input.is_waiting
 }
 
 pub fn pixel_frame(input: &FrameInput) -> Canvas {
+    // Waiting beats chewing and sleeping (but not being worn out), so draw it as if
+    // the beaver did neither.
+    let mut is_working = input.is_working;
+    let mut is_sleeping = input.is_sleeping;
+    let mut is_waiting = input.is_waiting;
+    if input.is_exhausted {
+        is_waiting = false;
+    }
+    if is_waiting {
+        is_working = false;
+        is_sleeping = false;
+    }
+    let input = &FrameInput {
+        tick: input.tick,
+        reaction: input.reaction,
+        reaction_age: input.reaction_age,
+        is_sleeping,
+        is_exhausted: input.is_exhausted,
+        is_working,
+        is_waiting,
+        logs: input.logs,
+    };
+
     let mut canvas = new_canvas();
     // A slow sway: shift the whole beaver one pixel back and forth while awake.
     let mut sway = 0;
-    let is_still = input.is_sleeping || input.is_exhausted;
+    let is_still = input.is_sleeping || input.is_exhausted || input.is_waiting;
     if !is_still && (input.tick / 6) % 2 == 1 {
         sway = 1;
     }
@@ -416,6 +464,7 @@ mod tests {
             is_sleeping: false,
             is_exhausted: false,
             is_working: false,
+            is_waiting: false,
             logs,
         }
     }
@@ -427,12 +476,15 @@ mod tests {
         let count: usize = std::env::var("PILE_LOGS").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
         let mut logs = Vec::new();
         for i in 0..count {
-            logs.push(PileLog { is_busy: i == 1 });
+            logs.push(PileLog { is_busy: i == 1, is_waiting: i == 2 });
         }
         let mut frame_input = input(&logs);
         frame_input.tick = 0;
         if std::env::var("EXHAUSTED").is_ok() {
             frame_input.is_exhausted = true;
+        }
+        if std::env::var("WAITING").is_ok() {
+            frame_input.is_waiting = true;
         }
         if std::env::var("LAUGH").is_ok() {
             frame_input.reaction = Reaction::Laugh;
@@ -507,6 +559,32 @@ mod tests {
     }
 
     #[test]
+    fn waiting_shows_a_question_mark_and_beats_chewing_and_sleeping() {
+        let logs = [PileLog { is_busy: true, is_waiting: false }, PileLog { is_busy: false, is_waiting: true }];
+        let mut frame_input = input(&logs);
+        frame_input.is_waiting = true;
+        frame_input.is_working = true;
+        frame_input.is_sleeping = true;
+        frame_input.reaction = Reaction::Dance;
+        let canvas = pixel_frame(&frame_input);
+        let pixels: Vec<char> = canvas.iter().flatten().flatten().copied().collect();
+        assert!(pixels.contains(&'A'), "no question mark");
+        assert!(!pixels.contains(&'C'), "still chewing");
+        assert!(!pixels.contains(&'Z'), "still asleep");
+        assert!(!pixels.contains(&'Q'), "still dancing");
+        assert!(pixels.contains(&'E'), "eyes closed");
+        for key in &pixels {
+            assert!(color_of(*key).is_some(), "no color for {key}");
+        }
+
+        // Worn out beats waiting.
+        frame_input.is_exhausted = true;
+        let canvas = pixel_frame(&frame_input);
+        let question_marks = canvas[..12].iter().flatten().filter(|pixel| **pixel == Some('A')).count();
+        assert_eq!(question_marks, 0, "question mark while worn out");
+    }
+
+    #[test]
     fn exhausted_beats_dancing_and_chewing() {
         let mut frame_input = input(&[]);
         frame_input.reaction = Reaction::Dance;
@@ -526,7 +604,7 @@ mod tests {
 
     #[test]
     fn every_key_has_a_color() {
-        let logs = [PileLog { is_busy: true }, PileLog { is_busy: false }];
+        let logs = [PileLog { is_busy: true, is_waiting: false }, PileLog { is_busy: false, is_waiting: false }];
         let mut frame_input = input(&logs);
         frame_input.is_working = true;
         let canvas = pixel_frame(&frame_input);

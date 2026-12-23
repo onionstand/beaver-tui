@@ -58,6 +58,11 @@ impl RunningSession {
     pub fn is_busy(&self) -> bool {
         self.status == "busy"
     }
+
+    /// Claude asked a question or needs permission, and does nothing until the user answers.
+    pub fn is_waiting(&self) -> bool {
+        self.status == "waiting"
+    }
 }
 
 fn text_field(record: &Value, key: &str) -> Option<String> {
@@ -147,7 +152,7 @@ pub fn load_running_sessions() -> Result<Vec<RunningSession>, String> {
 ///   stays `idle` from the moment it parked the job.
 /// - drops entries whose process has ended (a file a crashed session left behind)
 ///
-/// Sorted with busy sessions first, then the most recently active.
+/// Sorted with sessions waiting for the user first, then busy ones, then the most recently active.
 fn visible_sessions(records: Vec<(u32, Value)>, is_alive: impl Fn(u32) -> bool) -> Vec<RunningSession> {
     let mut parked_job_ids: Vec<String> = Vec::new();
     for (_, record) in &records {
@@ -211,8 +216,9 @@ fn visible_sessions(records: Vec<(u32, Value)>, is_alive: impl Fn(u32) -> bool) 
         });
     }
     sessions.sort_by(|a, b| {
+        let waiting_order = b.is_waiting().cmp(&a.is_waiting());
         let busy_order = b.is_busy().cmp(&a.is_busy());
-        busy_order.then(b.updated_at.cmp(&a.updated_at))
+        waiting_order.then(busy_order).then(b.updated_at.cmp(&a.updated_at))
     });
     sessions
 }
@@ -604,6 +610,18 @@ mod tests {
         assert_eq!(sessions[0].session_id, "s-2");
         assert_eq!(sessions[0].status, "busy");
         assert_eq!(sessions[0].updated_at, 50);
+    }
+
+    #[test]
+    fn sessions_waiting_for_the_user_come_first() {
+        let records = vec![
+            (1, serde_json::json!({"pid": 1, "name": "busy", "status": "busy", "updatedAt": 3})),
+            (2, serde_json::json!({"pid": 2, "name": "waiting", "status": "waiting", "updatedAt": 1})),
+            (3, serde_json::json!({"pid": 3, "name": "idle", "status": "idle", "updatedAt": 2})),
+        ];
+        let sessions = visible_sessions(records, |_| true);
+        let names: Vec<&str> = sessions.iter().map(|session| session.name.as_str()).collect();
+        assert_eq!(names, vec!["waiting", "busy", "idle"]);
     }
 
     #[test]
